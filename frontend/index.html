@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pendamping Pertandingan</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Clean Editorial Masthead -->
+  <header class="masthead">
+    <div class="masthead-left">
+      <button id="btnMatchPicker" class="match-selector" type="button" title="Pilih pertandingan">
+        <span id="mastheadLeague" class="kicker">PREMIER LEAGUE</span>
+        <span id="mastheadMatch" class="match-title-sm">Memuat Data Live…</span>
+      </button>
+    </div>
+
+    <div class="scoreboard-wrap">
+      <button id="btnScoreToggle" class="scoreboard-btn" type="button" aria-expanded="false" aria-controls="scorePopover" title="Klik untuk koreksi skor, kartu, atau sinkronisasi live">
+        <span id="sbHomeName" class="sb-team sb-home">—</span>
+        <span class="sb-score tabular">
+          <span id="sbHomeGoals">0</span>
+          <span class="sb-dash">–</span>
+          <span id="sbAwayGoals">0</span>
+        </span>
+        <span id="sbAwayName" class="sb-team sb-away">—</span>
+        <span id="sbRedBadges" class="sb-reds"></span>
+        <span class="sb-clock tabular" id="sbClock">00:00</span>
+      </button>
+      <button id="btnClockPlayPause" class="clock-toggle" type="button" title="Mulai / jeda jam" aria-label="Mulai atau jeda jam">
+        <span id="clockIcon">▶</span>
+      </button>
+      <button id="btnApiSyncToggle" class="sync-toggle hidden" type="button" title="Sinkronisasi live otomatis tiap 8 detik">
+        <span id="apiSyncDot" class="status-dot dot-live"></span>
+        <span>Sync 8d</span>
+      </button>
+
+      <!-- Score & Event Correction Popover -->
+      <div id="scorePopover" class="popover hidden" role="dialog" aria-label="Koreksi Skor dan Kejadian">
+        <div class="popover-head">
+          <span>Koreksi Skor &amp; Kejadian</span>
+          <button id="btnClosePopover" class="icon-btn" type="button" aria-label="Tutup">×</button>
+        </div>
+        <div class="pop-section">
+          <div class="pop-label">Babak &amp; Jam</div>
+          <div class="pop-row">
+            <button class="btn btn-sm" data-match="start_h1" type="button">Mulai Babak 1</button>
+            <button class="btn btn-sm" data-match="start_h2" type="button">Mulai Babak 2</button>
+            <button class="btn btn-sm" data-match="pause" type="button">Jeda</button>
+          </div>
+          <div class="pop-row">
+            <button class="btn btn-sm btn-subtle" id="btnMinMinus" type="button">-1 Menit</button>
+            <button class="btn btn-sm btn-subtle" id="btnMinPlus" type="button">+1 Menit</button>
+          </div>
+        </div>
+        <div class="pop-section">
+          <div class="pop-label">Skor &amp; Kartu Merah</div>
+          <div class="pop-team-grid">
+            <span id="popHomeLabel" class="truncate">Kandang</span>
+            <button class="btn btn-sm btn-home" data-match="home_goal" type="button">+1 Gol</button>
+            <button class="btn btn-sm btn-subtle" data-match="undo_home_goal" type="button">-1</button>
+            <button class="btn btn-sm btn-danger-outline" data-match="home_red" type="button">Kartu Merah</button>
+          </div>
+          <div class="pop-team-grid">
+            <span id="popAwayLabel" class="truncate">Tandang</span>
+            <button class="btn btn-sm btn-away" data-match="away_goal" type="button">+1 Gol</button>
+            <button class="btn btn-sm btn-subtle" data-match="undo_away_goal" type="button">-1</button>
+            <button class="btn btn-sm btn-danger-outline" data-match="away_red" type="button">Kartu Merah</button>
+          </div>
+        </div>
+        <div class="pop-foot">
+          <button class="btn btn-sm btn-subtle" data-match="reset" type="button">Reset</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="masthead-right">
+      <nav class="view-tabs" aria-label="Tampilan utama">
+        <button class="view-tab active" data-view="prematch" type="button">Pra-Laga</button>
+        <button class="view-tab" data-view="live" type="button">Live Taktis</button>
+        <button class="view-tab" data-view="players" type="button">Pemain</button>
+      </nav>
+      <button id="btnOpenDrawer" class="btn-camera" type="button" aria-controls="cameraDrawer">
+        <span id="camStatusDot" class="status-dot dot-off"></span>
+        <span>Kamera</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="drmBanner" class="inline-alert hidden">
+    <span>Layar hitam terdeteksi dari proteksi browser streaming. Gunakan tangkapan layar Windows agar gambar terbaca.</span>
+    <button id="btnSwitchMssBanner" class="btn btn-sm btn-ink" type="button">Pakai Tangkap Windows</button>
+    <button id="btnDismissDrm" class="btn btn-sm btn-subtle" type="button">Tutup</button>
+  </div>
+
+  <video id="screenVideo" autoplay playsinline muted class="hidden"></video>
+
+  <!-- ==================== VIEW 1: PRA-LAGA (100% LIVE API) ==================== -->
+  <main id="viewPrematch" class="page-view">
+    <section class="setup-bar">
+      <div class="setup-field">
+        <label for="leagueSelect">Kompetisi</label>
+        <div class="input-with-btn">
+          <select id="leagueSelect"></select>
+          <button id="btnRefreshLeague" class="btn-icon-sq" type="button" title="Tarik ulang data live kompetisi">↻</button>
+        </div>
+      </div>
+      <div class="setup-field setup-field-fixture">
+        <label for="fixtureSelect">Jadwal Live &amp; Terdekat</label>
+        <select id="fixtureSelect">
+          <option value="">— Memuat jadwal… —</option>
+        </select>
+      </div>
+      <div class="setup-field">
+        <label for="homeSelect">Tim Kandang</label>
+        <select id="homeSelect"></select>
+      </div>
+      <button id="btnSwapMatchTeams" class="btn-icon-sq btn-swap-pair" type="button" title="Tukar Kandang & Tandang">⇄</button>
+      <div class="setup-field">
+        <label for="awaySelect">Tim Tandang</label>
+        <select id="awaySelect"></select>
+      </div>
+      <div id="formatField" class="setup-field setup-field-sm hidden">
+        <label for="roundTypeSelect">Format</label>
+        <select id="roundTypeSelect">
+          <option value="league">Fase Liga (90')</option>
+          <option value="knockout">Sistem Gugur</option>
+        </select>
+      </div>
+      <button id="btnAnalyze" class="btn btn-ink" type="button">Analisis Live</button>
+      <div class="live-stamp" id="liveTimestamp">Menghubungkan…</div>
+    </section>
+
+    <!-- Instant Auto-Preview Standings Strip when two teams are selected -->
+    <section id="standingsPreview" class="standings-preview hidden tabular">
+      <div class="st-prev-team">
+        <span id="spHomeRank" class="rank-box">—</span>
+        <div>
+          <strong id="spHomeName">—</strong>
+          <small id="spHomeRecord">—</small>
+        </div>
+      </div>
+      <div class="st-prev-center">
+        <span class="kicker" id="spSeasonLabel">Musim Aktif</span>
+        <strong class="vs-label">vs</strong>
+      </div>
+      <div class="st-prev-team away-align">
+        <div>
+          <strong id="spAwayName">—</strong>
+          <small id="spAwayRecord">—</small>
+        </div>
+        <span id="spAwayRank" class="rank-box away-rank">—</span>
+      </div>
+    </section>
+
+    <div id="prematchEmpty" class="empty-editorial">
+      <p class="empty-headline">Pilih jadwal atau dua tim lalu klik <strong>Analisis Live</strong>.</p>
+      <p class="empty-sub">Data klasemen, statistik performa tim, skuad pemain musim berjalan, dan rekor pertemuan (5 musim) ditarik langsung saat itu juga.</p>
+    </div>
+
+    <div id="prematchContent" class="hidden">
+      <!-- Hero Match Report -->
+      <section class="hero-report">
+        <div class="hero-meta-bar">
+          <span id="pmSeasonBadge" class="meta-chip">Musim Aktif</span>
+          <span id="pmH2hWeightNote" class="muted"></span>
+        </div>
+
+        <div class="hero-teams-row">
+          <div class="hero-team home-side">
+            <span id="pmRankHome" class="kicker">Kandang</span>
+            <h1 id="pmHeroHome">—</h1>
+            <div id="pmFormHome" class="form-strip"></div>
+          </div>
+          <div class="hero-center">
+            <span class="kicker">Proyeksi Gol</span>
+            <div class="hero-xg tabular">
+              <span id="pmExpHome" class="home-ink">—</span>
+              <span class="hero-sep">–</span>
+              <span id="pmExpAway" class="away-ink">—</span>
+            </div>
+            <button id="btnGoLive" class="btn btn-sm btn-ink" type="button">Buka Live Taktis →</button>
+          </div>
+          <div class="hero-team away-side">
+            <span id="pmRankAway" class="kicker">Tandang</span>
+            <h1 id="pmHeroAway">—</h1>
+            <div id="pmFormAway" class="form-strip"></div>
+          </div>
+        </div>
+
+        <div class="win-bar-block">
+          <div class="win-bar-labels tabular">
+            <span><strong id="pmProbHome" class="home-ink">—</strong> <small id="pmLblWinH">Menang</small></span>
+            <span><strong id="pmProbDraw">—</strong> <small>Seri</small></span>
+            <span><small id="pmLblWinA">Menang</small> <strong id="pmProbAway" class="away-ink">—</strong></span>
+          </div>
+          <div class="prop-bar prop-bar-lg">
+            <span id="pmBarHome" class="seg-home" style="width:33.3%"></span>
+            <span id="pmBarDraw" class="seg-draw" style="width:33.4%"></span>
+            <span id="pmBarAway" class="seg-away" style="width:33.3%"></span>
+          </div>
+        </div>
+
+        <div class="hero-summary-strip">
+          <div class="stat-item">
+            <span class="stat-label">Skor Paling Mungkin</span>
+            <strong id="pmTopScores" class="stat-value tabular">—</strong>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Kedua Tim Cetak Gol</span>
+            <strong id="pmBtts" class="stat-value tabular">—</strong>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Minimal 3 Gol</span>
+            <strong id="pmOver25" class="stat-value tabular">—</strong>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Istirahat Sejak Laga Terakhir</span>
+            <strong id="pmRestSummary" class="stat-value tabular">—</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3-Block Analysis: Current Season Comparison | Head-to-Head | Score Matrix -->
+      <div class="prematch-grid-top">
+        <section class="editorial-section">
+          <div class="section-head">
+            <h2>Performa Musim Ini</h2>
+            <span class="section-note">Statistik nyata laga terakhir</span>
+          </div>
+          <div id="comparisonBars" class="comp-list"></div>
+          <div class="key-players-grid">
+            <div>
+              <div class="mini-kicker home-ink" id="kpHomeTitle">Pemain Kunci Kandang</div>
+              <ul id="kpHomeList" class="kp-list"></ul>
+            </div>
+            <div>
+              <div class="mini-kicker away-ink" id="kpAwayTitle">Pemain Kunci Tandang</div>
+              <ul id="kpAwayList" class="kp-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <section class="editorial-section">
+          <div class="section-head">
+            <h2>Head-to-Head (5 Musim Terakhir)</h2>
+            <span id="h2hStatusNote" class="section-note">—</span>
+          </div>
+          <div id="h2hBody"></div>
+        </section>
+      </div>
+
+      <section class="editorial-section matrix-section">
+        <div class="section-head">
+          <h2>Peluang Skor Akhir (0–5 Gol)</h2>
+          <span id="pmMatrixNote" class="section-note">—</span>
+        </div>
+        <div id="scoreMatrixWrap" class="matrix-wrap"></div>
+      </section>
+
+      <section id="confirmedLineupSection" class="editorial-section matrix-section hidden" style="margin-top:16px">
+        <div class="section-head">
+          <h2>Susunan Pemain Resmi &amp; Nilai Peluang</h2>
+          <span id="confirmedXgNote" class="section-note">—</span>
+        </div>
+        <div id="confirmedLineupGrid" class="key-players-grid" style="margin-top:0;padding-top:0;border-top:none"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ==================== VIEW 2: LIVE TAKTIS (AUTO-SPLIT WITH ACTION LINES) ==================== -->
+  <main id="viewLive" class="page-view hidden">
+    <div class="live-grid">
+      <section class="live-stage">
+        <div class="section-head stage-head">
+          <div class="stage-title-group">
+            <h2>Analisis Lapangan &amp; Video Langsung</h2>
+            <span class="space-share-inline tabular">
+              <strong id="liveSpaceHome" class="home-ink">50%</strong>
+              <span class="muted">vs</span>
+              <strong id="liveSpaceAway" class="away-ink">50%</strong>
+            </span>
+          </div>
+          <div class="seg-toggle" role="group" aria-label="Mode tampilan lapangan">
+            <button class="seg-btn active" data-stagemode="pitch" type="button">Peta 2D</button>
+            <button class="seg-btn" data-stagemode="split" type="button">Split</button>
+            <button class="seg-btn" data-stagemode="video" type="button">Video</button>
+          </div>
+        </div>
+
+        <div id="stageFrames" class="stage-frames mode-pitch">
+          <div class="pitch-box">
+            <canvas id="pitchCanvas" width="840" height="544"></canvas>
+            <div class="pitch-caption">
+              <span class="legend-inline">
+                <i class="swatch sw-lean"></i><span>Arah Badan</span>
+                <i class="swatch sw-pass"></i><span>Oper</span>
+                <i class="swatch sw-gap"></i><span>Celah Bek</span>
+                <i class="swatch sw-shoot"></i><span>Tembak</span>
+              </span>
+              <button id="btnCalibHint" class="text-link" type="button">Kamera &amp; kalibrasi →</button>
+            </div>
+          </div>
+
+          <div class="video-box">
+            <canvas id="videoCanvas" width="960" height="540"></canvas>
+            <div id="videoEmpty" class="video-empty">
+              <p>Belum ada layar siaran yang dibagikan.</p>
+              <button id="btnOpenDrawerFromVideo" class="btn btn-sm btn-ink" type="button">Hubungkan Kamera / Layar</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="reality-strip tabular">
+          <div class="reality-cell">
+            <span class="stat-label">Penguasaan Bola (Live API)</span>
+            <strong id="liveApiPoss">—</strong>
+          </div>
+          <div class="reality-cell">
+            <span class="stat-label">Tembakan / Tepat Sasaran</span>
+            <strong id="liveApiShots">—</strong>
+          </div>
+          <div class="reality-cell">
+            <span class="stat-label">Masuk Area Penalti</span>
+            <strong id="liveBoxEntries">0 – 0</strong>
+          </div>
+          <div class="reality-cell">
+            <span class="stat-label">Status Kamera</span>
+            <strong id="liveCamLabel">Belum Aktif</strong>
+          </div>
+        </div>
+      </section>
+
+      <aside class="live-rail">
+        <!-- Win Probability -->
+        <section class="editorial-section rail-section">
+          <div class="section-head">
+            <h2>Peluang Hasil</h2>
+            <span id="livePhaseLabel" class="section-note">Pra-Laga</span>
+          </div>
+          <div class="live-prob-nums tabular">
+            <div><span id="wpHomeLbl" class="stat-label">Kandang</span><strong id="wpHome" class="home-ink">—</strong></div>
+            <div><span class="stat-label">Seri</span><strong id="wpDraw">—</strong></div>
+            <div class="text-right"><span id="wpAwayLbl" class="stat-label">Tandang</span><strong id="wpAway" class="away-ink">—</strong></div>
+          </div>
+          <div class="prop-bar">
+            <span id="liveBarHome" class="seg-home" style="width:33.3%"></span>
+            <span id="liveBarDraw" class="seg-draw" style="width:33.4%"></span>
+            <span id="liveBarAway" class="seg-away" style="width:33.3%"></span>
+          </div>
+          <canvas id="ribbonCanvas" width="440" height="88" class="editorial-chart"></canvas>
+          <div id="knockoutLine" class="meta-line hidden"></div>
+        </section>
+
+        <!-- Body Lean + Gap Entry + Action Policy + Top 2 Passes -->
+        <section class="editorial-section rail-section">
+          <div class="section-head">
+            <h2>Arah Badan, Celah &amp; Aksi</h2>
+            <span id="carrierLabel" class="section-note">Menunggu bola</span>
+          </div>
+
+          <div class="tactical-cues">
+            <div class="cue-box">
+              <span class="stat-label">Condong Badan</span>
+              <strong id="leanLabel">—</strong>
+            </div>
+            <div class="cue-box cue-gap">
+              <span class="stat-label">Peluang Masuk Celah</span>
+              <strong id="gapPctLabel" class="tabular">—</strong>
+            </div>
+          </div>
+
+          <div class="action-mix tabular">
+            <div class="action-mix-item">
+              <div class="action-mix-top"><span>Oper</span><strong id="pctPass">—</strong></div>
+              <div class="thin-track"><i id="barPass" class="fill-home" style="width:0%"></i></div>
+            </div>
+            <div class="action-mix-item">
+              <div class="action-mix-top"><span>Tembak</span><strong id="pctShoot">—</strong></div>
+              <div class="thin-track"><i id="barShoot" class="fill-away" style="width:0%"></i></div>
+            </div>
+            <div class="action-mix-item">
+              <div class="action-mix-top"><span>Giring</span><strong id="pctDribble">—</strong></div>
+              <div class="thin-track"><i id="barDribble" class="fill-ink" style="width:0%"></i></div>
+            </div>
+          </div>
+
+          <table class="data-table tabular">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Tujuan</th>
+                <th>Sampai</th>
+                <th>Dampak</th>
+                <th class="num">Lawan</th>
+              </tr>
+            </thead>
+            <tbody id="passOptionsBody">
+              <tr><td colspan="5" class="muted-cell">Menarik garis maks 2 operan terbaik saat bola terdeteksi.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <!-- Goal Chance -->
+        <section class="editorial-section rail-section">
+          <div class="section-head">
+            <h2>Peluang Gol Saat Ini</h2>
+            <span id="shotOpenText" class="section-note">Ruang tembak —</span>
+          </div>
+          <div class="goal-chance-row">
+            <strong id="liveGoalPct" class="giant-metric tabular">0%</strong>
+            <p id="lastShotSentence" class="shot-sentence">Belum ada tembakan keras terdeteksi pada aliran video.</p>
+          </div>
+        </section>
+
+        <!-- Speed & Stamina -->
+        <section class="editorial-section rail-section">
+          <div class="section-head">
+            <h2>Kecepatan &amp; Stamina</h2>
+            <span id="staminaStatus" class="section-note">Menunggu kalibrasi</span>
+          </div>
+          <div id="speedAlertLine" class="speed-highlight hidden"></div>
+          <table class="data-table tabular">
+            <thead>
+              <tr>
+                <th>Pemain</th>
+                <th>Tim</th>
+                <th class="num">Saat Ini</th>
+                <th class="num">Puncak</th>
+                <th class="num">Sprint</th>
+              </tr>
+            </thead>
+            <tbody id="speedTableBody">
+              <tr><td colspan="5" class="muted-cell">Kalibrasi 4 titik lapangan agar kecepatan akurat.</td></tr>
+            </tbody>
+          </table>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <!-- ==================== VIEW 3: PEMAIN (LIVE CURRENT-SEASON SQUAD) ==================== -->
+  <main id="viewPlayers" class="page-view hidden">
+    <div class="section-head players-head">
+      <h2 id="playersSeasonTitle">Skuad &amp; Performa Musim Ini</h2>
+      <div class="underline-tabs">
+        <button class="u-tab active" data-ptab="home" type="button">Kandang</button>
+        <button class="u-tab" data-ptab="away" type="button">Tandang</button>
+      </div>
+    </div>
+
+    <div class="players-grid">
+      <section class="editorial-section">
+        <div class="section-head">
+          <h2>Daftar Pemain</h2>
+          <span class="section-note">Statistik resmi musim aktif</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table table-interactive tabular players-table">
+            <colgroup>
+              <col style="width:28%" />
+              <col style="width:14%" />
+              <col style="width:9%" />
+              <col style="width:14%" />
+              <col style="width:8%" />
+              <col style="width:8%" />
+              <col style="width:19%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Pemain</th>
+                <th>Posisi</th>
+                <th class="num">Usia</th>
+                <th class="num">Main (Inti)</th>
+                <th class="num">Gol</th>
+                <th class="num">Ast</th>
+                <th class="num">Tembak (Tepat)</th>
+              </tr>
+            </thead>
+            <tbody id="playerListBody">
+              <tr><td colspan="7" class="muted-cell">Klik <strong>Analisis Live</strong> di halaman Pra-Laga untuk memuat performa seluruh pemain musim ini.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside class="editorial-section">
+        <div class="section-head">
+          <h2 id="plProfileName">Profil Pemain</h2>
+          <span id="plProfilePos" class="section-note">—</span>
+        </div>
+        <div class="pl-stats-grid tabular">
+          <div class="stat-item"><span class="stat-label">Usia Eksak</span><strong id="plAge">—</strong></div>
+          <div class="stat-item"><span class="stat-label">Fase Karier</span><strong id="plPhase">—</strong></div>
+          <div class="stat-item"><span class="stat-label">Gol / Assist</span><strong id="plGA">—</strong></div>
+          <div class="stat-item"><span class="stat-label">Kartu (K / M)</span><strong id="plCards">—</strong></div>
+        </div>
+        <div class="chart-caption">Lintasan Performa Usia (rata-rata &amp; rentang wajar posisi)</div>
+        <canvas id="agingCanvas" width="460" height="190" class="editorial-chart"></canvas>
+        <p id="plProfileNote" class="editorial-footnote">Pilih pemain dari daftar di samping untuk melihat posisinya pada kurva usia.</p>
+      </aside>
+    </div>
+  </main>
+
+  <!-- ==================== SLIDE-OVER DRAWER: KAMERA & KALIBRASI ==================== -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+  <aside id="cameraDrawer" class="drawer hidden" role="dialog" aria-label="Kamera dan Kalibrasi">
+    <div class="drawer-head">
+      <h2>Kamera &amp; Kalibrasi</h2>
+      <button id="btnCloseDrawer" class="icon-btn" type="button" aria-label="Tutup panel kamera">×</button>
+    </div>
+
+    <div class="drawer-body">
+      <section class="drawer-section">
+        <h3>Sumber Layar</h3>
+        <div class="drawer-actions">
+          <button id="btnShareBrowser" class="btn btn-sm btn-ink" type="button">Bagikan Tab</button>
+          <button id="btnShareMss" class="btn btn-sm btn-outline" type="button">Tangkap Windows</button>
+          <button id="btnStopCapture" class="btn btn-sm btn-subtle" type="button">Hentikan</button>
+        </div>
+        <p class="help-text">Saat berbagi layar aktif, tampilan Live Taktis otomatis berubah ke mode <em>Split</em> (Video bergaris + Peta 2D).</p>
+      </section>
+
+      <section class="drawer-section">
+        <div class="section-head-compact">
+          <h3>Kalibrasi 4 Titik Lapangan</h3>
+          <button id="btnClearCalib" class="text-link" type="button">Reset</button>
+        </div>
+        <div class="calib-preview-wrap">
+          <canvas id="calibPreviewCanvas" width="640" height="360"></canvas>
+          <div id="calibPreviewEmpty" class="calib-empty">Mulai bagikan layar untuk melihat pratinjau kalibrasi.</div>
+        </div>
+
+        <div class="drawer-actions-inline">
+          <button id="btnCalibrate" class="btn btn-sm btn-outline" type="button">Mulai Kalibrasi</button>
+          <button id="btnSwapTeams" class="btn btn-sm btn-subtle" type="button">Tukar Warna Tim</button>
+          <button id="btnSetOcr" class="btn btn-sm btn-subtle" type="button">Tandai Papan Skor</button>
+        </div>
+
+        <div id="calibControls" class="calib-panel hidden">
+          <p class="help-text">1. Pilih titik patokan di peta mini. 2. Klik titik yang sama di gambar siaran (<strong id="calibStep">0/4</strong>).</p>
+          <canvas id="refPitchCanvas" width="400" height="260" class="ref-pitch"></canvas>
+          <select id="landmarkSelect" class="input-full"></select>
+          <div id="calibChips" class="calib-chips"></div>
+          <div class="drawer-actions">
+            <button id="btnApplyCalib" class="btn btn-sm btn-ink" type="button" disabled>Simpan Kalibrasi</button>
+            <button id="btnCancelCalib" class="btn btn-sm btn-subtle" type="button">Batal</button>
+          </div>
+        </div>
+
+        <div id="ocrControls" class="calib-panel hidden">
+          <p class="help-text">Tarik kotak kecil di atas jam dan skor siaran pada gambar pratinjau.</p>
+          <div class="drawer-actions">
+            <button id="btnClearOcr" class="btn btn-sm btn-subtle" type="button">Nonaktifkan</button>
+            <button id="btnCancelOcr" class="btn btn-sm btn-outline" type="button">Selesai</button>
+          </div>
+          <p id="ocrStatusText" class="help-text"></p>
+        </div>
+      </section>
+
+      <section class="drawer-section">
+        <div class="section-head-compact">
+          <h3>Jeda Tampilan Anti-Spoiler</h3>
+          <strong id="delayVal" class="tabular">0 dtk</strong>
+        </div>
+        <input id="delaySlider" type="range" min="0" max="30" value="0" class="slider-full" />
+        <p class="help-text">Menahan update skor/data API live dan overlay agar selaras dengan jeda streaming Anda.</p>
+      </section>
+
+      <details class="diagnostics">
+        <summary>Diagnostik Sistem</summary>
+        <div class="diag-grid tabular">
+          <span>Perangkat</span><strong id="diagGpu">—</strong>
+          <span>Pose Sendi</span><strong id="diagPose">—</strong>
+          <span>Kecepatan Proses</span><strong id="diagFps">—</strong>
+          <span>Status Kalibrasi</span><strong id="diagCalib">—</strong>
+          <span>Sumber Data</span><strong id="diagSources">—</strong>
+          <span>Pengaya Lineup/xG</span><strong id="diagOpenfoot">—</strong>
+          <span>Model Deteksi</span>
+          <select id="weightsSelect" class="input-sm"></select>
+        </div>
+      </details>
+    </div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

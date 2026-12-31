@@ -1,0 +1,19 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local secrets & runtime DB
+.env
+predictive.db
+predictive.db-wal
+predictive.db-shm
+
+# Downloaded datasets & large model weights
+data_cache/
+models_store/*.pt
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
