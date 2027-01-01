@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,15 @@ from config import (
     YOLO_WEIGHTS_PATH,
 )
 
-app = FastAPI(title="Football Tactical Companion — 100% Live API", version="2.0.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Warm up YOLOv5 + CUDA NMS + pose model on the single CV executor thread without blocking port bind
+    loop = asyncio.get_running_loop()
+    loop.run_in_executor(state.executor, state.warmup_models)
+    yield
+
+
+app = FastAPI(title="Football Tactical Companion — 100% Live API", version="2.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 
@@ -110,10 +120,31 @@ class LivePipelineState:
             self.clock_base_minute = self.current_minute()
             self.clock_running = False
 
+    def warmup_models(self) -> None:
+        """Preload detector & pose weights and compile CUDA NMS kernels before the first live frame."""
+        try:
+            self.detector.load()
+            dummy = np.zeros((540, 960, 3), dtype=np.uint8)
+            self.detector.detect(dummy)
+            if self.detector._torch is not None and self.detector._torch.cuda.is_available():
+                import torchvision
+
+                t = self.detector._torch
+                boxes = t.tensor([[10.0, 10.0, 60.0, 140.0], [14.0, 14.0, 62.0, 142.0]], device=self.detector.device)
+                scores = t.tensor([0.9, 0.8], device=self.detector.device)
+                torchvision.ops.nms(boxes, scores, 0.45)
+        except Exception as exc:
+            print(f"[warmup] YOLOv5 warmup skipped: {exc}")
+        try:
+            self.pose.ensure_loaded()
+        except Exception as exc:
+            print(f"[warmup] Pose warmup skipped: {exc}")
+
     def reset_live(self) -> None:
         self.pause_clock()
         self.clock_base_minute = 0.0
         self.tracker.reset_for_scene_cut()
+        self.actions.reset_carrier()
         self.kinematics.reset()
         self.tactical.reset()
         self.drm_detector.reset()
@@ -200,8 +231,10 @@ class LivePipelineState:
         cam_status = self.homography.update(frame_bgr, grass_ratio, person_bboxes)
         if cam_status["scene_cut"]:
             self.tracker.reset_for_scene_cut()
+            self.actions.reset_carrier()
 
         active_tracks, ball_raw = self.tracker.update(frame_bgr, raw_dets)
+        track_meta_by_id = {tr.track_id: tr for tr in active_tracks}
 
         entities: list[dict[str, Any]] = []
         for tr in active_tracks:
@@ -237,26 +270,26 @@ class LivePipelineState:
         players_pt = [p for p in track_points if p.team != "ball"]
         ball_pt = next((p for p in track_points if p.team == "ball"), None)
 
-        # Estimate carrier body-pose lean (~3ms on RTX 5070 crop)
+        # Estimate body-pose lean for live carrier, briefly locked carrier, or movement-focus player
         carrier_orientation = None
         outfield = [p for p in players_pt if p.team in {"home", "away", "gk_home", "gk_away"}]
-        if ball_pt is not None and outfield:
-            carrier = min(outfield, key=lambda p: np.hypot(p.x - ball_pt.x, p.y - ball_pt.y))
-            poss_team = "home" if carrier.team in {"home", "gk_home"} else "away"
-            pose_vec, pose_conf = self.pose.estimate_carrier_pose(frame_bgr, carrier.bbox)
+        carrier_cand, _, _ = self.actions.select_carrier(outfield, ball_pt, commit=False)
+        if carrier_cand is not None:
+            poss_team = "home" if carrier_cand.team in {"home", "gk_home"} else "away"
+            pose_vec, pose_conf = self.pose.estimate_carrier_pose(frame_bgr, carrier_cand.bbox)
             img_origin = (
-                ((carrier.bbox[0] + carrier.bbox[2]) / 2.0, carrier.bbox[3])
-                if len(carrier.bbox) == 4
-                else self.homography.pitch_to_pixel(carrier.x, carrier.y, w, h)
+                ((carrier_cand.bbox[0] + carrier_cand.bbox[2]) / 2.0, carrier_cand.bbox[3])
+                if len(carrier_cand.bbox) == 4
+                else self.homography.pitch_to_pixel(carrier_cand.x, carrier_cand.y, w, h)
             )
             carrier_orientation = fuse_pose_and_velocity(
                 pose_vec_img=pose_vec,
                 pose_conf=pose_conf,
-                vel_pitch_xy=(carrier.vx, carrier.vy),
+                vel_pitch_xy=(carrier_cand.vx, carrier_cand.vy),
                 img_origin_px=img_origin,
                 to_pitch_fn=lambda px, py: self.homography.pixel_to_pitch(px, py, w, h),
                 to_pixel_fn=lambda mx, my: self.homography.pitch_to_pixel(mx, my, w, h),
-                carrier_pitch_xy=(carrier.x, carrier.y),
+                carrier_pitch_xy=(carrier_cand.x, carrier_cand.y),
                 attacking_team=poss_team,
             )
 
@@ -304,6 +337,24 @@ class LivePipelineState:
         self.fps_ema = (1000.0 / max(1.0, proc_ms)) if self.fps_ema == 0.0 else (0.85 * self.fps_ema + 0.15 * (1000.0 / max(1.0, proc_ms)))
         self.frames_processed += 1
 
+        serialized_tracks: list[dict[str, Any]] = []
+        for p in track_points:
+            row = p.model_dump()
+            if p.team != "ball":
+                tr = track_meta_by_id.get(p.track_id)
+                if tr is not None:
+                    row["trail_px"] = [[tx, ty] for tx, ty in tr.trail]
+                    spd_px = math.hypot(tr.vx, tr.vy)
+                    if spd_px >= 1.2 and len(tr.bbox) == 4:
+                        fx = (tr.bbox[0] + tr.bbox[2]) / 2.0
+                        fy = float(tr.bbox[3])
+                        arrow_len = min(48.0, spd_px * 6.5)
+                        row["move_to_px"] = [
+                            round(fx + (tr.vx / spd_px) * arrow_len, 1),
+                            round(fy + (tr.vy / spd_px) * arrow_len, 1),
+                        ]
+            serialized_tracks.append(row)
+
         payload: dict[str, Any] = {
             "type": "telemetry",
             "frame_w": w, "frame_h": h,
@@ -315,7 +366,7 @@ class LivePipelineState:
             "away_team": self.away_team,
             "team_colors_rgb": self.tracker.team_colors_rgb,
             "camera": cam_status,
-            "tracks": [p.model_dump() for p in track_points],
+            "tracks": serialized_tracks,
             "pitch_control": {
                 "grid": np.round(pc_home * 100.0).astype(np.uint8).tolist(),
                 "home_pct": pc_home_pct,
@@ -707,12 +758,16 @@ async def ws_live(websocket: WebSocket) -> None:
             if msg["type"] == "websocket.disconnect":
                 break
             if "bytes" in msg and msg["bytes"]:
-                frame = cv2.imdecode(np.frombuffer(msg["bytes"], dtype=np.uint8), cv2.IMREAD_COLOR)
-                if frame is None:
-                    continue
-                payload = await loop.run_in_executor(state.executor, state.process_frame, frame, False)
-                payload["capture_mode"] = "browser"
-                await send_with_delay(payload)
+                try:
+                    frame = cv2.imdecode(np.frombuffer(msg["bytes"], dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if frame is None:
+                        continue
+                    payload = await loop.run_in_executor(state.executor, state.process_frame, frame, False)
+                    payload["capture_mode"] = "browser"
+                    await send_with_delay(payload)
+                except Exception as exc:
+                    print(f"[ws_live] frame error: {exc}")
+                    await websocket.send_json({"type": "error", "detail": f"frame error: {exc}"})
             elif "text" in msg and msg["text"]:
                 try:
                     cmd = json.loads(msg["text"])

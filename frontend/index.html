@@ -19,7 +19,8 @@
       </button>
     </div>
 
-    <div class="scoreboard-wrap">
+    <div id="movementModePill" class="movement-mode-pill hidden">Mode Pergerakan</div>
+    <div id="scoreboardWrap" class="scoreboard-wrap">
       <button id="btnScoreToggle" class="scoreboard-btn" type="button" aria-expanded="false" aria-controls="scorePopover" title="Klik untuk koreksi skor, kartu, atau sinkronisasi live">
         <span id="sbHomeName" class="sb-team sb-home">—</span>
         <span class="sb-score tabular">
@@ -84,6 +85,10 @@
         <button class="view-tab" data-view="live" type="button">Live Taktis</button>
         <button class="view-tab" data-view="players" type="button">Pemain</button>
       </nav>
+      <button id="btnQuickShare" class="btn btn-sm btn-ink btn-quick-share" type="button">
+        <span id="quickShareDot" class="status-dot dot-share hidden"></span>
+        <span id="quickShareText">Share Screen</span>
+      </button>
       <button id="btnOpenDrawer" class="btn-camera" type="button" aria-controls="cameraDrawer">
         <span id="camStatusDot" class="status-dot dot-off"></span>
         <span>Kamera</span>
@@ -160,6 +165,7 @@
     <div id="prematchEmpty" class="empty-editorial">
       <p class="empty-headline">Pilih jadwal atau dua tim lalu klik <strong>Analisis Live</strong>.</p>
       <p class="empty-sub">Data klasemen, statistik performa tim, skuad pemain musim berjalan, dan rekor pertemuan (5 musim) ditarik langsung saat itu juga.</p>
+      <button id="btnDirectShareEmpty" class="btn btn-sm btn-outline" type="button" style="margin-top:14px">Langsung Share Screen (Mode Pergerakan)</button>
     </div>
 
     <div id="prematchContent" class="hidden">
@@ -278,7 +284,7 @@
       <section class="live-stage">
         <div class="section-head stage-head">
           <div class="stage-title-group">
-            <h2>Analisis Lapangan &amp; Video Langsung</h2>
+            <h2 id="liveStageTitle">Analisis Lapangan &amp; Video Langsung</h2>
             <span class="space-share-inline tabular">
               <strong id="liveSpaceHome" class="home-ink">50%</strong>
               <span class="muted">vs</span>
@@ -310,17 +316,18 @@
             <canvas id="videoCanvas" width="960" height="540"></canvas>
             <div id="videoEmpty" class="video-empty">
               <p>Belum ada layar siaran yang dibagikan.</p>
-              <button id="btnOpenDrawerFromVideo" class="btn btn-sm btn-ink" type="button">Hubungkan Kamera / Layar</button>
+              <button id="btnQuickShareVideo" class="btn btn-sm btn-ink" type="button">Mulai Share Screen</button>
+              <button id="btnOpenDrawerFromVideo" class="text-link" type="button">Pengaturan kamera &amp; kalibrasi →</button>
             </div>
           </div>
         </div>
 
-        <div class="reality-strip tabular">
-          <div class="reality-cell">
+        <div id="realityStrip" class="reality-strip tabular">
+          <div id="liveApiPossCell" class="reality-cell">
             <span class="stat-label">Penguasaan Bola (Live API)</span>
             <strong id="liveApiPoss">—</strong>
           </div>
-          <div class="reality-cell">
+          <div id="liveApiShotsCell" class="reality-cell">
             <span class="stat-label">Tembakan / Tepat Sasaran</span>
             <strong id="liveApiShots">—</strong>
           </div>
@@ -337,7 +344,7 @@
 
       <aside class="live-rail">
         <!-- Win Probability -->
-        <section class="editorial-section rail-section">
+        <section id="winProbSection" class="editorial-section rail-section">
           <div class="section-head">
             <h2>Peluang Hasil</h2>
             <span id="livePhaseLabel" class="section-note">Pra-Laga</span>

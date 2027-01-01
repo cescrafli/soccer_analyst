@@ -198,6 +198,8 @@ class LocalYoloV5Detector:
         if det is None or len(det) == 0:
             return detections
 
+        # Clone out of InferenceMode before YOLOv5's in-place scale_boxes subtraction
+        det = det.clone()
         det[:, :4] = self._scale_boxes(tensor.shape[2:], det[:, :4], frame_bgr.shape).round()
         h, w = frame_bgr.shape[:2]
 

@@ -381,3 +381,75 @@ def test_openfoot_enrichment_adapter_states_and_parsing() -> None:
 
     xg = ad_empty._normalize_xg({"homeXg": 1.84, "awayXg": 0.92, "shots": [{}, {}, {}]})
     assert xg == {"home_xg": 1.84, "away_xg": 0.92, "shots_count": 3}
+
+
+def test_yolo_detect_inference_mode_scale_boxes_regression() -> None:
+    """Regression: det.clone() must prevent RuntimeError when real boxes exit torch.inference_mode()."""
+    import torch
+    from backend.cv.yolo_detector import LocalYoloV5Detector
+
+    det = LocalYoloV5Detector()
+    det.loaded = True
+    det._torch = torch
+    det.device = torch.device("cpu")
+    det.fp16 = False
+    det.stride = 32
+    det.imgsz_checked = 640
+    det.names = {0: "person", 32: "sports ball"}
+    det._map_classes()
+    det._letterbox = lambda img, sz, stride=32, auto=True: (img,)
+    det.model = lambda tensor: torch.zeros((1, 1, 6))
+    # Produce an inference-mode tensor just like YOLOv5 NMS inside torch.inference_mode()
+    det._nms = lambda *args, **kwargs: [torch.tensor([[100.0, 120.0, 140.0, 240.0, 0.9, 0.0]])]
+
+    def inplace_scale_boxes(img1_shape, boxes, img0_shape):
+        boxes[..., [0, 2]] -= 10.0  # Mirrors yolov5-master/utils/general.py:506
+        return boxes
+
+    det._scale_boxes = inplace_scale_boxes
+    frame = np.zeros((540, 960, 3), dtype=np.uint8)
+    out = det.detect(frame)
+    assert len(out) == 1
+    assert out[0].cls_name == "player"
+    assert out[0].bbox == pytest.approx([90.0, 120.0, 130.0, 240.0])
+
+
+def test_action_engine_carrier_lock_and_movement_focus_without_ball() -> None:
+    from backend.cv.tracker_teams import ByteTrackTeamManager
+    from backend.cv.yolo_detector import RawDetection
+
+    players = [
+        TrackingPoint(track_id=1, team="home", x=72.0, y=34.0, vx=2.0, vy=0.0, speed_ms=2.0),
+        TrackingPoint(track_id=2, team="home", x=84.0, y=30.0, vx=1.5, vy=0.0, speed_ms=1.5),
+        TrackingPoint(track_id=3, team="away", x=82.0, y=26.0),
+        TrackingPoint(track_id=4, team="away", x=82.0, y=42.0),
+        TrackingPoint(track_id=5, team="gk_away", x=102.0, y=34.0),
+    ]
+    ball = TrackingPoint(track_id=-1, team="ball", x=72.4, y=34.0)
+    pc, _, _ = compute_pitch_control_surface(players, ball)
+    eng = ActionInferenceEngine()
+
+    # 1. Live ball locks carrier #1
+    r1 = eng.infer_frame(players, ball, pc)
+    assert r1["active"] is True and r1["carrier_source"] == "ball_locked" and r1["carrier_track_id"] == 1
+
+    # 2. Brief ball dropout holds carrier_lock with CELAH % & pass lines intact
+    r2 = eng.infer_frame(players, None, pc)
+    assert r2["active"] is True and r2["carrier_source"] == "carrier_lock" and r2["carrier_track_id"] == 1
+    assert r2["visual_lines"]["gap"] is not None
+
+    # 3. After lock expires (no ball for 18+ frames), falls back to movement_focus
+    eng.reset_carrier()
+    r3 = eng.infer_frame(players, None, pc)
+    assert r3["active"] is True and r3["carrier_source"] == "movement_focus"
+    assert r3["visual_lines"]["gap"] is not None
+
+    # 4. ByteTrack records short foot motion trail and clears it on scene cut
+    mgr = ByteTrackTeamManager()
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    tracks1, _ = mgr.update(frame, [RawDetection(bbox=[100, 100, 130, 180], conf=0.8, cls_name="player")])
+    tracks2, _ = mgr.update(frame, [RawDetection(bbox=[112, 100, 142, 180], conf=0.8, cls_name="player")])
+    assert len(tracks2[0].trail) == 2 and tracks2[0].vx > 0
+    mgr.reset_for_scene_cut()
+    assert mgr.tracks == []
+

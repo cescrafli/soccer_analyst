@@ -38,9 +38,12 @@
   let captureMode = "idle";
   let screenStream = null;
   let sendTimer = null;
+  let previewRafId = null;
+  let reconnectTimer = null;
   let inFlight = false;
   let lastFrameImg = new Image();
   let lastTelemetry = null;
+  let currentView = "prematch";
   let activeReport = null;
   let currentOverview = null;
   let stageMode = "pitch";
@@ -150,6 +153,7 @@
 
       drawPitchBase(pCtx, pitchCanvas.width, pitchCanvas.height);
       drawRefPitch();
+      updateLiveModeLayout();
       await loadLeagueLive(lgSel.value || "PL");
     } catch (err) {
       el("liveTimestamp").textContent = "Gagal koneksi API";
@@ -324,6 +328,7 @@
 
     el("prematchEmpty").classList.add("hidden");
     el("prematchContent").classList.remove("hidden");
+    updateLiveModeLayout();
 
     el("pmSeasonBadge").textContent =
       rep.season_mode === "early_season_blended"
@@ -516,15 +521,50 @@
     wrap.innerHTML = html + `</tbody></table>`;
   }
 
-  // --- Navigation & Stage Modes ---
+  // --- Navigation, Standalone Movement Mode & Stage Modes ---
+  function teamDisplayName(side) {
+    if (activeReport) return side === "home" ? activeReport.home_team : activeReport.away_team;
+    return side === "home" ? "Tim Biru" : "Tim Merah";
+  }
+
+  function updateLiveModeLayout() {
+    const hasMatch = Boolean(activeReport);
+    const movementOnly = !hasMatch && (currentView === "live" || captureMode !== "idle");
+    el("winProbSection").classList.toggle("hidden", !hasMatch);
+    el("liveApiPossCell").classList.toggle("hidden", !hasMatch);
+    el("liveApiShotsCell").classList.toggle("hidden", !hasMatch);
+    el("realityStrip").classList.toggle("cols-2", !hasMatch);
+    el("scoreboardWrap").classList.toggle("hidden", movementOnly);
+    el("movementModePill").classList.toggle("hidden", !movementOnly);
+    el("liveStageTitle").textContent = hasMatch ? "Analisis Lapangan & Video Langsung" : "Pemantauan Pergerakan & Garis Taktis";
+    if (movementOnly) {
+      el("mastheadLeague").textContent = "PEMANTAUAN LANGSUNG";
+      el("mastheadMatch").textContent = "Mode Pergerakan Langsung";
+    } else if (!hasMatch && currentOverview) {
+      el("mastheadLeague").textContent = (currentOverview.league_name || currentOverview.league_code || "").replace(/\s*\(.*\)\s*$/, "").toUpperCase();
+      const h = el("homeSelect").value, a = el("awaySelect").value;
+      if (h && a && h !== a) el("mastheadMatch").textContent = `${h} vs ${a}`;
+    }
+  }
+
+  function setShareButtonsState(active) {
+    const btn = el("btnQuickShare");
+    btn.classList.toggle("sharing", active);
+    el("quickShareDot").classList.toggle("hidden", !active);
+    el("quickShareText").textContent = active ? "Hentikan Share" : "Share Screen";
+  }
+
   function switchView(v) {
+    currentView = v;
     document.querySelectorAll(".view-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
     el("viewPrematch").classList.toggle("hidden", v !== "prematch");
     el("viewLive").classList.toggle("hidden", v !== "live");
     el("viewPlayers").classList.toggle("hidden", v !== "players");
+    updateLiveModeLayout();
     if (v === "live") {
       if (lastTelemetry) drawPitchMinimap(lastTelemetry);
       else drawPitchBase(pCtx, pitchCanvas.width, pitchCanvas.height);
+      if (captureMode !== "idle" && stageMode !== "pitch") drawOverlayOnCanvas(vCtx, videoCanvas, lastTelemetry);
     }
   }
   function setStageMode(mode) {
@@ -571,7 +611,12 @@
   };
 
   // --- Drawer & Popover ---
-  const openDrawer = () => { el("drawerBackdrop").classList.remove("hidden"); el("cameraDrawer").classList.remove("hidden"); drawRefPitch(); };
+  const openDrawer = () => {
+    el("drawerBackdrop").classList.remove("hidden");
+    el("cameraDrawer").classList.remove("hidden");
+    drawRefPitch();
+    if (captureMode !== "idle") drawOverlayOnCanvas(cCtx, calibCanvas, lastTelemetry);
+  };
   const closeDrawer = () => { el("drawerBackdrop").classList.add("hidden"); el("cameraDrawer").classList.add("hidden"); };
   el("btnOpenDrawer").onclick = openDrawer;
   el("btnOpenDrawerFromVideo").onclick = openDrawer;
@@ -613,22 +658,73 @@
   el("weightsSelect").onchange = async (e) => api("/api/cv/weights", { method: "POST", body: JSON.stringify({ weights_path: e.target.value }) });
   el("btnSwapTeams").onclick = () => api("/api/cv/swap_teams", { method: "POST" });
 
-  // --- WebSocket & Screen Capture (AUTO-SWITCHES TO SPLIT VIEW) ---
+  // --- WebSocket & Screen Capture (0ms Preview, Auto-Reconnect, Instant Share Screen) ---
+  function getStreamCanvasSize() {
+    const vw = videoEl.videoWidth || lastTelemetry?.frame_w || 960;
+    const vh = videoEl.videoHeight || lastTelemetry?.frame_h || 540;
+    const tw = Math.min(960, vw);
+    return { tw, th: Math.max(1, Math.round(vh * (tw / vw))) };
+  }
+
+  function startPreviewLoop() {
+    if (previewRafId !== null) return;
+    const render = () => {
+      if (captureMode !== "browser") { previewRafId = null; return; }
+      if (currentView === "live" && stageMode !== "pitch") drawOverlayOnCanvas(vCtx, videoCanvas, lastTelemetry);
+      if (!el("cameraDrawer").classList.contains("hidden")) drawOverlayOnCanvas(cCtx, calibCanvas, lastTelemetry);
+      previewRafId = requestAnimationFrame(render);
+    };
+    previewRafId = requestAnimationFrame(render);
+  }
+
+  function scheduleWsReconnect() {
+    if (reconnectTimer || captureMode !== "browser" || !screenStream) return;
+    if (!screenStream.getVideoTracks().some((t) => t.readyState === "live")) return;
+    el("liveCamLabel").textContent = "Menghubungkan ulang…";
+    el("camStatusDot").className = "status-dot dot-warn";
+    reconnectTimer = setTimeout(async () => {
+      reconnectTimer = null;
+      if (captureMode !== "browser" || !screenStream) return;
+      try { await ensureWs(); el("liveCamLabel").textContent = "Aktif (Memproses…)"; }
+      catch (_) { scheduleWsReconnect(); }
+    }, 1500);
+  }
+
   function ensureWs() {
     if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(ws);
+    if (ws && ws.readyState === WebSocket.CONNECTING) {
+      return new Promise((resolve, reject) => {
+        ws.addEventListener("open", () => resolve(ws), { once: true });
+        ws.addEventListener("error", (e) => reject(e), { once: true });
+      });
+    }
     return new Promise((resolve, reject) => {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(`${proto}//${location.host}/ws/live`);
-      ws.onopen = () => resolve(ws);
-      ws.onerror = (e) => reject(e);
-      ws.onclose = () => { if (captureMode !== "idle") stopCapture(); };
-      ws.onmessage = (ev) => {
+      const sock = new WebSocket(`${proto}//${location.host}/ws/live`);
+      ws = sock;
+      sock.onopen = () => { inFlight = false; resolve(sock); };
+      sock.onerror = (e) => reject(e);
+      sock.onclose = () => {
+        inFlight = false;
+        if (ws !== sock) return;
+        ws = null;
+        if (captureMode === "browser" && screenStream && screenStream.getVideoTracks().some((t) => t.readyState === "live")) {
+          scheduleWsReconnect();
+        } else if (captureMode !== "idle") {
+          stopCapture();
+        }
+      };
+      sock.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "telemetry") { inFlight = false; handleTelemetry(msg); }
         else if (msg.type === "live_api_tick") applyLiveApiTick(msg.tick, msg.inplay);
+        else if (msg.type === "error") { inFlight = false; console.warn("WS frame error:", msg.detail); }
       };
     });
   }
+  el("btnQuickShare").onclick = () => (captureMode === "idle" ? startBrowserShare() : stopCapture());
+  el("btnQuickShareVideo").onclick = startBrowserShare;
+  el("btnDirectShareEmpty").onclick = startBrowserShare;
   el("btnShareBrowser").onclick = startBrowserShare;
   el("btnShareMss").onclick = startMssCapture;
   el("btnSwitchMssBanner").onclick = () => { el("drmBanner").classList.add("hidden"); startMssCapture(); };
@@ -636,29 +732,50 @@
   el("btnStopCapture").onclick = stopCapture;
 
   async function startBrowserShare() {
-    stopCapture();
+    let stream;
     try {
-      screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 20 } }, audio: false });
-      videoEl.srcObject = screenStream;
-      await videoEl.play();
-      screenStream.getVideoTracks()[0].onended = stopCapture;
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 20 } }, audio: false });
+    } catch (err) {
+      alert("Berbagi layar dibatalkan: " + err.message);
+      return;
+    }
+    stopCapture();
+    screenStream = stream;
+    videoEl.srcObject = screenStream;
+    await videoEl.play();
+    screenStream.getVideoTracks()[0].onended = stopCapture;
+
+    captureMode = "browser";
+    lastTelemetry = null;
+    setShareButtonsState(true);
+    el("videoEmpty").classList.add("hidden");
+    el("calibPreviewEmpty").classList.add("hidden");
+    el("camStatusDot").className = "status-dot dot-warn";
+    el("liveCamLabel").textContent = "Menghubungkan…";
+    setStageMode("split"); // Automatic Split view (Video with lines + 2D Pitch)
+    switchView("live");
+
+    // 0ms client-side preview onto both Video and Kamera & Kalibrasi canvases before WS responds
+    startPreviewLoop();
+    try {
       await ensureWs();
-      captureMode = "browser";
-      el("videoEmpty").classList.add("hidden");
-      el("calibPreviewEmpty").classList.add("hidden");
-      setStageMode("split"); // Automatic Split view (Video with lines + 2D Pitch)
-      switchView("live");
-      sendTimer = setInterval(() => {
-        if (captureMode !== "browser" || inFlight || !ws || ws.readyState !== WebSocket.OPEN) return;
-        const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-        if (!vw || !vh) return;
-        const tw = Math.min(960, vw), th = Math.round(vh * (tw / vw));
-        if (offCanvas.width !== tw || offCanvas.height !== th) { offCanvas.width = tw; offCanvas.height = th; }
-        offCtx.drawImage(videoEl, 0, 0, tw, th);
-        inFlight = true;
-        offCanvas.toBlob((blob) => { if (blob && ws && ws.readyState === WebSocket.OPEN) ws.send(blob); else inFlight = false; }, "image/jpeg", 0.72);
-      }, 100);
-    } catch (err) { alert("Berbagi layar dibatalkan: " + err.message); }
+      el("liveCamLabel").textContent = "Aktif (Memproses…)";
+    } catch (_) {
+      scheduleWsReconnect();
+    }
+
+    sendTimer = setInterval(() => {
+      if (captureMode !== "browser" || inFlight || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+      const { tw, th } = getStreamCanvasSize();
+      if (offCanvas.width !== tw || offCanvas.height !== th) { offCanvas.width = tw; offCanvas.height = th; }
+      offCtx.drawImage(videoEl, 0, 0, tw, th);
+      inFlight = true;
+      offCanvas.toBlob((blob) => {
+        if (blob && ws && ws.readyState === WebSocket.OPEN) ws.send(blob);
+        else inFlight = false;
+      }, "image/jpeg", 0.72);
+    }, 100);
   }
 
   async function startMssCapture() {
@@ -666,8 +783,12 @@
     try {
       await ensureWs();
       captureMode = "mss";
+      lastTelemetry = null;
+      setShareButtonsState(true);
       el("videoEmpty").classList.add("hidden");
       el("calibPreviewEmpty").classList.add("hidden");
+      el("camStatusDot").className = "status-dot dot-warn";
+      el("liveCamLabel").textContent = "Aktif (Memproses…)";
       ws.send(JSON.stringify({ type: "start_mss", monitor_index: 1 }));
       setStageMode("split");
       switchView("live");
@@ -675,15 +796,19 @@
   }
 
   function stopCapture() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (previewRafId !== null) { cancelAnimationFrame(previewRafId); previewRafId = null; }
     if (sendTimer) { clearInterval(sendTimer); sendTimer = null; }
     if (screenStream) { screenStream.getTracks().forEach((t) => t.stop()); screenStream = null; }
     if (ws && ws.readyState === WebSocket.OPEN && captureMode === "mss") ws.send(JSON.stringify({ type: "stop_mss" }));
     captureMode = "idle";
     inFlight = false;
+    setShareButtonsState(false);
     el("camStatusDot").className = "status-dot dot-off";
     el("liveCamLabel").textContent = "Belum Aktif";
     el("videoEmpty").classList.remove("hidden");
     el("calibPreviewEmpty").classList.remove("hidden");
+    updateLiveModeLayout();
   }
 
   // --- Calibration & OCR ---
@@ -729,7 +854,9 @@
   function calibCoords(ev) {
     const r = calibCanvas.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), ny = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
-    const fw = lastTelemetry?.frame_w || calibCanvas.width, fh = lastTelemetry?.frame_h || calibCanvas.height;
+    const sz = getStreamCanvasSize();
+    const fw = lastTelemetry?.frame_w || sz.tw;
+    const fh = lastTelemetry?.frame_h || sz.th;
     return { nx, ny, px: nx * fw, py: ny * fh };
   }
   calibCanvas.addEventListener("mousedown", (ev) => {
@@ -775,8 +902,16 @@
     el("liveCamLabel").textContent = t.camera?.tactical_view ? (t.camera.calibrated ? "Aktif (Terkalibrasi)" : "Aktif (Belum Kalibrasi)") : "Jeda (Replay)";
     if (t.live_api) applyLiveApiTick(t.live_api, null);
 
-    if (stageMode !== "pitch") drawOverlayOnCanvas(vCtx, videoCanvas, t);
-    if (!el("cameraDrawer").classList.contains("hidden")) drawOverlayOnCanvas(cCtx, calibCanvas, t);
+    if (t.capture_mode === "mss" && t.preview_jpeg_b64) {
+      lastFrameImg.onload = () => {
+        if (currentView === "live" && stageMode !== "pitch") drawOverlayOnCanvas(vCtx, videoCanvas, lastTelemetry);
+        if (!el("cameraDrawer").classList.contains("hidden")) drawOverlayOnCanvas(cCtx, calibCanvas, lastTelemetry);
+      };
+      lastFrameImg.src = "data:image/jpeg;base64," + t.preview_jpeg_b64;
+    } else {
+      if (currentView === "live" && stageMode !== "pitch") drawOverlayOnCanvas(vCtx, videoCanvas, t);
+      if (!el("cameraDrawer").classList.contains("hidden")) drawOverlayOnCanvas(cCtx, calibCanvas, t);
+    }
     drawPitchMinimap(t);
     updateWinProbability(t.inplay);
     el("liveBoxEntries").textContent = `${t.tactical?.box_entries?.home ?? 0} – ${t.tactical?.box_entries?.away ?? 0}`;
@@ -819,16 +954,34 @@
   }
 
   function drawOverlayOnCanvas(ctx, canvas, t) {
-    const fw = t?.frame_w || 960, fh = t?.frame_h || 540;
+    const sz = getStreamCanvasSize();
+    const fw = t?.frame_w || sz.tw;
+    const fh = t?.frame_h || sz.th;
     if (canvas.width !== fw || canvas.height !== fh) { canvas.width = fw; canvas.height = fh; }
-    if (t?.capture_mode === "browser" && videoEl.readyState >= 2) ctx.drawImage(videoEl, 0, 0, fw, fh);
-    else if (t?.preview_jpeg_b64) {
-      lastFrameImg.onload = () => ctx.drawImage(lastFrameImg, 0, 0, fw, fh);
-      lastFrameImg.src = "data:image/jpeg;base64," + t.preview_jpeg_b64;
-      if (lastFrameImg.complete) ctx.drawImage(lastFrameImg, 0, 0, fw, fh);
-    }
+    if (captureMode === "browser" && videoEl.readyState >= 2) ctx.drawImage(videoEl, 0, 0, fw, fh);
+    else if (captureMode === "mss" && lastFrameImg.complete && lastFrameImg.naturalWidth > 0) ctx.drawImage(lastFrameImg, 0, 0, fw, fh);
 
     if (t) {
+      // 0. Player movement trails & directional velocity arrows (visible even without ball lock/calibration)
+      (t.tracks || []).forEach((p) => {
+        if (p.team === "ball") return;
+        const isHome = p.team === "home" || p.team === "gk_home";
+        const moveCol = p.team === "referee" ? GOLD : isHome ? "#38bdf8" : "#f87171";
+        if (Array.isArray(p.trail_px) && p.trail_px.length >= 2) {
+          ctx.save();
+          ctx.strokeStyle = moveCol;
+          ctx.globalAlpha = 0.55;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          p.trail_px.forEach(([tx, ty], i) => (i === 0 ? ctx.moveTo(tx, ty) : ctx.lineTo(tx, ty)));
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (Array.isArray(p.move_to_px) && Array.isArray(p.bbox) && p.bbox.length === 4) {
+          drawLineWithBadge(ctx, (p.bbox[0] + p.bbox[2]) / 2, p.bbox[3], p.move_to_px[0], p.move_to_px[1], moveCol, "", false, 2);
+        }
+      });
+
       const vl = t.actions?.visual_lines || {};
       // 1. Defensive Gap corridor polygon + dashed CELAH % arrow
       if (vl.gap?.img_def_a && vl.gap?.img_def_b && vl.gap?.img_pocket) {
@@ -1013,9 +1166,15 @@
   }
 
   function updateActionAndGap(act) {
-    if (!act?.active) return;
-    const teamName = act.possessing_team === "home" ? (activeReport?.home_team || "Kandang") : (activeReport?.away_team || "Tandang");
-    el("carrierLabel").textContent = `#${act.carrier_track_id} · ${teamName}`;
+    if (!act?.active) {
+      el("carrierLabel").textContent = act?.reason === "classifying_teams" ? "Mengenali warna tim…" : "Menunggu pemain";
+      el("leanLabel").textContent = "—";
+      el("gapPctLabel").textContent = "—";
+      return;
+    }
+    const teamName = teamDisplayName(act.possessing_team);
+    const srcTag = act.carrier_source === "movement_focus" ? " (Fokus Gerak)" : act.carrier_source === "carrier_lock" ? " (Kunci)" : "";
+    el("carrierLabel").textContent = `#${act.carrier_track_id} · ${teamName}${srcTag}`;
     el("leanLabel").textContent = act.carrier_orientation?.lean_label || "—";
     el("gapPctLabel").textContent = act.best_gap ? `${Math.round(act.best_gap.entry_pct)}% (${act.best_gap.gap_width_m}m)` : "Tertutup";
 
@@ -1039,7 +1198,7 @@
       el("shotOpenText").textContent = `Ruang tembak terbuka ${Math.round(act.shot_threat.free_goal_pct)}%`;
     }
     if (lastShot) {
-      const tm = lastShot.team === "home" ? (activeReport?.home_team || "Kandang") : (activeReport?.away_team || "Tandang");
+      const tm = teamDisplayName(lastShot.team);
       el("lastShotSentence").textContent = `Tembakan terakhir ${tm} (${Math.round(lastShot.minute)}'): peluang awal ${Math.round(lastShot.xg * 100)}%, kualitas sepakan ${Math.round((lastShot.psxg ?? lastShot.xg) * 100)}%, kecepatan ${Math.round(lastShot.ball_speed_kmh)} km/jam.`;
     }
   }
@@ -1052,7 +1211,7 @@
     else sa.classList.add("hidden");
     const rows = k.top_speeds || [];
     el("speedTableBody").innerHTML = rows.length
-      ? rows.map((r) => `<tr><td>#${r.track_id}</td><td class="${r.team === "home" ? "home-ink" : "away-ink"}">${shortCode(r.team === "home" ? activeReport?.home_team || "H" : activeReport?.away_team || "A")}</td><td class="num">${r.speed_kmh} km/j</td><td class="num"><strong>${r.peak_kmh} km/j</strong></td><td class="num">${r.sprints}</td></tr>`).join("")
+      ? rows.map((r) => `<tr><td>#${r.track_id}</td><td class="${r.team === "home" ? "home-ink" : "away-ink"}">${shortCode(teamDisplayName(r.team))}</td><td class="num">${r.speed_kmh} km/j</td><td class="num"><strong>${r.peak_kmh} km/j</strong></td><td class="num">${r.sprints}</td></tr>`).join("")
       : `<tr><td colspan="5" class="muted-cell">Kalibrasi 4 titik lapangan agar kecepatan akurat.</td></tr>`;
   }
 

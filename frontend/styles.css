@@ -115,10 +115,18 @@ html, body {
 .pop-team-grid { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
 .pop-foot { border-top: 1px solid var(--line); padding-top: 8px; display: flex; justify-content: flex-end; }
 
-.masthead-right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.masthead-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .view-tabs { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 2px; }
 .view-tab { background: none; border: none; padding: 5px 11px; font-family: inherit; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; border-radius: 3px; }
 .view-tab.active { background: var(--paper); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.btn-quick-share { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font-size: 12px; }
+.btn-quick-share.sharing { background: var(--paper); color: var(--away); border-color: var(--away); }
+.dot-share { background: var(--away); }
+.movement-mode-pill {
+  padding: 5px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--bg); font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--ink-2);
+}
 .btn-camera {
   display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
   font-family: inherit; font-size: 12px; font-weight: 600; color: var(--ink);
@@ -328,6 +336,7 @@ select:focus { border-color: var(--ink); }
 .video-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: var(--bg); color: var(--muted); font-size: 12.5px; }
 
 .reality-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.reality-strip.cols-2 { grid-template-columns: repeat(2, 1fr); }
 .reality-cell { display: flex; flex-direction: column; gap: 2px; }
 .reality-cell strong { font-size: 13.5px; font-weight: 700; }
 

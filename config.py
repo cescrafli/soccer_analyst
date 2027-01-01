@@ -32,7 +32,7 @@ YOLO_WEIGHTS_PATH = Path(_raw_weights) if Path(_raw_weights).is_absolute() else 
 POSE_WEIGHTS_PATH = MODELS_STORE_DIR / "yolov8n-pose.pt"
 YOLO_IMGSZ = int(os.getenv("YOLO_IMGSZ", "960"))
 YOLO_CONF_PLAYER = float(os.getenv("YOLO_CONF_PLAYER", "0.30"))
-YOLO_CONF_BALL = float(os.getenv("YOLO_CONF_BALL", "0.15"))
+YOLO_CONF_BALL = float(os.getenv("YOLO_CONF_BALL", "0.12"))
 YOLO_IOU = float(os.getenv("YOLO_IOU", "0.45"))
 
 # Canonical SPADL pitch dimensions (meters); origin (0, 0) bottom-left, attack left -> right

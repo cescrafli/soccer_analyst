@@ -366,7 +366,73 @@ class ActionInferenceEngine:
         self.xpass_model: XGBClassifier | None = None
         self.policy_model: LogisticRegression | None = None
         self.metrics: dict[str, Any] = {"status": "analytic_fallback"}
+        self._last_carrier_id: int | None = None
+        self._last_carrier_xy: tuple[float, float] | None = None
+        self._ball_miss_frames: int = 0
+        self._max_carrier_lock_frames: int = 18
         self.try_load()
+
+    def reset_carrier(self) -> None:
+        self._last_carrier_id = None
+        self._last_carrier_xy = None
+        self._ball_miss_frames = 0
+
+    def select_carrier(
+        self,
+        outfield: list[TrackingPoint],
+        ball: TrackingPoint | None,
+        commit: bool = False,
+    ) -> tuple[TrackingPoint | None, str, float]:
+        """Resolve active carrier across live ball, brief ball-dropout lock, or movement-focus fallback."""
+        if not outfield:
+            return None, "none", 0.0
+
+        if ball is not None:
+            carrier = min(outfield, key=lambda p: math.hypot(p.x - ball.x, p.y - ball.y))
+            dist_ball = math.hypot(carrier.x - ball.x, carrier.y - ball.y)
+            if commit:
+                self._last_carrier_id = carrier.track_id
+                self._last_carrier_xy = (carrier.x, carrier.y)
+                self._ball_miss_frames = 0
+            return carrier, "ball_locked", dist_ball
+
+        # Brief dropout continuity: keep last carrier locked for ~1.8s at 10 FPS
+        if self._last_carrier_id is not None and self._ball_miss_frames < self._max_carrier_lock_frames:
+            carrier = next((p for p in outfield if p.track_id == self._last_carrier_id), None)
+            if carrier is None and self._last_carrier_xy is not None:
+                cand = min(outfield, key=lambda p: math.hypot(p.x - self._last_carrier_xy[0], p.y - self._last_carrier_xy[1]))
+                if math.hypot(cand.x - self._last_carrier_xy[0], cand.y - self._last_carrier_xy[1]) <= 2.5:
+                    carrier = cand
+            if carrier is not None:
+                if commit:
+                    self._last_carrier_id = carrier.track_id
+                    self._last_carrier_xy = (carrier.x, carrier.y)
+                    self._ball_miss_frames += 1
+                return carrier, "carrier_lock", 0.0
+
+        # Movement-focus mode: pick active focal player near tactical center when both teams exist
+        has_home = any(p.team in {"home", "gk_home"} for p in outfield)
+        has_away = any(p.team in {"away", "gk_away"} for p in outfield)
+        if not (has_home and has_away):
+            return None, "classifying_teams", 0.0
+
+        med_x = float(np.median([p.x for p in outfield]))
+        med_y = float(np.median([p.y for p in outfield]))
+
+        def _focus_cost(p: TrackingPoint) -> float:
+            team = "home" if p.team in {"home", "gk_home"} else "away"
+            opp_ahead = sum(
+                1 for o in outfield
+                if ("home" if o.team in {"home", "gk_home"} else "away") != team
+                and not o.team.startswith("gk_")
+                and ((o.x >= p.x + 2.0) if team == "home" else (o.x <= p.x - 2.0))
+            )
+            # Prefer a player facing an active defensive block so CELAH % stays informative
+            line_bonus = 6.0 if opp_ahead >= 2 else 0.0
+            return math.hypot(p.x - med_x, p.y - med_y) - 0.8 * min(4.0, p.speed_ms) - line_bonus
+
+        carrier = min(outfield, key=_focus_cost)
+        return carrier, "movement_focus", 0.0
 
     def try_load(self) -> bool:
         if not self.bundle_path.exists():
@@ -396,15 +462,14 @@ class ActionInferenceEngine:
         pc_home: np.ndarray,
         carrier_orientation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        if ball is None or not players:
-            return {"active": False, "reason": "no_ball_or_players"}
+        if not players:
+            return {"active": False, "reason": "no_players"}
 
         outfield = [p for p in players if p.team in {"home", "away", "gk_home", "gk_away"}]
-        if not outfield:
-            return {"active": False, "reason": "no_team_players"}
+        carrier, carrier_source, dist_ball = self.select_carrier(outfield, ball, commit=True)
+        if carrier is None:
+            return {"active": False, "reason": carrier_source}
 
-        carrier = min(outfield, key=lambda p: math.hypot(p.x - ball.x, p.y - ball.y))
-        dist_ball = math.hypot(carrier.x - ball.x, carrier.y - ball.y)
         poss_team = "home" if carrier.team in {"home", "gk_home"} else "away"
 
         def norm_xy(x: float, y: float) -> tuple[float, float]:
@@ -465,11 +530,14 @@ class ActionInferenceEngine:
 
         shot_detected = False
         psxg_val = None
-        ball_vx_norm = ball.vx if poss_team == "home" else -ball.vx
-        if ball.speed_ms >= 13.5 and ball_vx_norm >= 10.0 and bx >= 72.0:
-            shot_detected = True
-            t_goal = max(0.05, (PITCH_LENGTH_M - bx) / max(1.0, ball_vx_norm))
-            psxg_val = round(_estimate_psxg(xg_val, ball.speed_ms, ball.y + ball.vy * t_goal), 3)
+        ball_speed_kmh = 0.0
+        if ball is not None:
+            ball_speed_kmh = round(ball.speed_kmh, 1)
+            ball_vx_norm = ball.vx if poss_team == "home" else -ball.vx
+            if ball.speed_ms >= 13.5 and ball_vx_norm >= 10.0 and bx >= 72.0:
+                shot_detected = True
+                t_goal = max(0.05, (PITCH_LENGTH_M - bx) / max(1.0, ball_vx_norm))
+                psxg_val = round(_estimate_psxg(xg_val, ball.speed_ms, ball.y + ball.vy * t_goal), 3)
 
         # Top pass options refined with body-lean alignment
         cur_xt = self.lookup_xt(carrier.x, carrier.y, poss_team)
@@ -550,6 +618,7 @@ class ActionInferenceEngine:
 
         return {
             "active": True,
+            "carrier_source": carrier_source,
             "possessing_team": poss_team,
             "carrier_track_id": carrier.track_id,
             "carrier_xy": [round(carrier.x, 1), round(carrier.y, 1)],
@@ -570,7 +639,7 @@ class ActionInferenceEngine:
                 "defenders_in_cone": int(s_feat[0, 9]),
                 "shot_detected": shot_detected,
                 "psxg": psxg_val,
-                "ball_speed_kmh": round(ball.speed_kmh, 1),
+                "ball_speed_kmh": ball_speed_kmh,
             },
             "model_source": self.metrics.get("status", "unknown"),
         }

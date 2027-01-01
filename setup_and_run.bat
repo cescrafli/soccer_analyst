@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title PitchPulse AI - Real-Time Football Companion
+title Pendamping Taktis Sepak Bola
 
 set "PYTHON_BIN=C:\laragon\bin\python\python-3.13\python.exe"
 if not exist "%PYTHON_BIN%" (
@@ -43,14 +43,14 @@ if not exist "models_store\actions_bundle.joblib" (
 netstat -ano | findstr ":8000 " | findstr "LISTENING" >nul 2>&1
 if not errorlevel 1 (
     echo.
-    echo [INFO] PitchPulse AI is already running on http://127.0.0.1:8000
+    echo [INFO] Pendamping Taktis Sepak Bola is already running on http://127.0.0.1:8000
     start "" "http://127.0.0.1:8000"
     echo Close the other server window first if you want to restart here.
     pause
     exit /b 0
 )
 
-echo [4/4] Starting PitchPulse AI on http://127.0.0.1:8000 ...
+echo [4/4] Starting Pendamping Taktis Sepak Bola on http://127.0.0.1:8000 ...
 start "" /b cmd /c "timeout /t 2 /nobreak >nul & start http://127.0.0.1:8000"
 .venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 if errorlevel 1 goto :fail

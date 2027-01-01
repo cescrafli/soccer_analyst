@@ -70,6 +70,7 @@ class TrackState:
     conf: float = 0.5
     cls_name: str = "player"
     team_votes: deque[str] = field(default_factory=lambda: deque(maxlen=25))
+    trail: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=6))
 
     def predict(self) -> None:
         self.cx += self.vx
@@ -92,6 +93,7 @@ class TrackState:
         self.cls_name = det.cls_name
         self.hits += 1
         self.time_since_update = 0
+        self.trail.append((round(ncx, 1), round(float(det.bbox[3]), 1)))
 
     @property
     def stable_team(self) -> Literal["home", "away", "gk_home", "gk_away", "referee", "unknown"]:
@@ -295,9 +297,9 @@ class ByteTrackTeamManager:
         for di in u_det_1:
             d = high_dets[di]
             cx, cy = (d.bbox[0] + d.bbox[2]) / 2.0, (d.bbox[1] + d.bbox[3]) / 2.0
-            self.tracks.append(
-                TrackState(track_id=self.next_id, bbox=list(d.bbox), cx=cx, cy=cy, conf=d.conf, cls_name=d.cls_name)
-            )
+            tr = TrackState(track_id=self.next_id, bbox=list(d.bbox), cx=cx, cy=cy, conf=d.conf, cls_name=d.cls_name)
+            tr.trail.append((round(cx, 1), round(float(d.bbox[3]), 1)))
+            self.tracks.append(tr)
             self.next_id += 1
 
         # Remove stale tracks
